@@ -2,41 +2,17 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { createApp } from '../src/app.js';
+import { migrate } from '../src/migrate.js';
 
 test('exam lifecycle, role restrictions, and grade privacy', async t => {
   const db = new PGlite();
   t.after(() => db.close());
-  await db.exec(`
-    CREATE TABLE users (id uuid PRIMARY KEY, email text UNIQUE, first_name text, last_name text, status text);
-    CREATE TABLE student_profiles (user_id uuid PRIMARY KEY REFERENCES users, student_number text UNIQUE);
-    CREATE TABLE teacher_profiles (user_id uuid PRIMARY KEY REFERENCES users);
-    CREATE TABLE courses (id uuid PRIMARY KEY, name text, academic_year text);
-    CREATE TABLE course_students (
-      course_id uuid REFERENCES courses, student_id uuid REFERENCES student_profiles, PRIMARY KEY (course_id, student_id)
-    );
-    CREATE TABLE course_teachers (
-      course_id uuid REFERENCES courses, teacher_id uuid REFERENCES teacher_profiles, PRIMARY KEY (course_id, teacher_id)
-    );
-    CREATE TABLE topic_pools (id uuid PRIMARY KEY, name text, description text);
-    CREATE TABLE topics (id uuid PRIMARY KEY, pool_id uuid REFERENCES topic_pools, name text, description text, metadata jsonb);
-    CREATE TABLE topic_materials (id uuid PRIMARY KEY, topic_id uuid REFERENCES topics, title text, content jsonb);
-    CREATE TABLE exams (
-      id uuid PRIMARY KEY, course_id uuid NOT NULL REFERENCES courses, topic_pool_id uuid REFERENCES topic_pools,
-      title text NOT NULL, description text, starts_at timestamptz NOT NULL, metadata jsonb
-    );
-    CREATE TABLE exam_students (
-      exam_id uuid REFERENCES exams ON DELETE CASCADE, student_id uuid REFERENCES student_profiles, status text NOT NULL,
-      PRIMARY KEY (exam_id, student_id)
-    );
-    CREATE TABLE grades (
-      id uuid PRIMARY KEY, exam_id uuid, student_id uuid, score numeric, grade_value text NOT NULL,
-      feedback text, graded_at timestamptz,
-      UNIQUE (exam_id, student_id),
-      FOREIGN KEY (exam_id, student_id) REFERENCES exam_students ON DELETE CASCADE
-    );
-  `);
+  await db.exec(await readFile(new URL('../dev/schema.sql', import.meta.url), 'utf8'));
+  assert.match(await migrate(db), /^Applied/);
+  assert.equal(await migrate(db), 'Already applied');
   const [teacher, student, classmate, outsider, course, poolId, topic, material] =
     Array.from({ length: 8 }, () => randomUUID());
   for (const [name, id] of Object.entries({ teacher, student, classmate, outsider })) {
@@ -57,6 +33,7 @@ test('exam lifecycle, role restrictions, and grade privacy', async t => {
       async connect() { return { query: db.query.bind(db), release() {} }; },
     },
     verifyToken: async token => token,
+    uploadLimit: 80,
   });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -88,6 +65,51 @@ test('exam lifecycle, role restrictions, and grade privacy', async t => {
   await request(outsider, 'GET', path, 404);
   await request(outsider, 'PATCH', path, 404, { title: 'Unauthorized' });
   assert.equal((await request(student, 'GET', `${path}/topics`, 200))[0].materials[0].id, material);
+  const endpoint = '/courses/' + course + '/topics/' + topic + '/files';
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/v1';
+  const upload = (user, name, data) => {
+    const form = new FormData();
+    form.set('file', new Blob([data]), name);
+    return fetch(base + endpoint, { method: 'POST', headers: { authorization: 'Bearer ' + user }, body: form });
+  };
+  assert.equal((await upload(student, 'file.txt', 'text')).status, 403);
+  assert.equal((await upload(teacher, 'file.pdf', 'text')).status, 415);
+  assert.equal((await upload(teacher, 'file.exe', 'text')).status, 415);
+  assert.equal((await upload(teacher, 'file.txt', 'a'.repeat(81))).status, 413);
+  const contents = 'SELECT 1; -- Übung';
+  const response = await upload(teacher, 'Übung.sql', contents);
+  const file = await response.json();
+  assert.equal(response.status, 201, JSON.stringify(file));
+  assert.equal(file.original_filename, 'Übung.sql');
+  assert.equal(file.file_data, undefined);
+  assert.equal((await request(student, 'GET', endpoint, 200))[0].id, file.id);
+  const target = '/files/' + file.id;
+  assert.equal((await request(student, 'GET', path + '/topics', 200))[0].files[0].id, file.id);
+  await request(null, 'GET', target + '/download', 401);
+  const otherCourse = randomUUID();
+  await db.query("INSERT INTO courses VALUES ($1,'Other','2026/27')", [otherCourse]);
+  await db.query('INSERT INTO course_teachers VALUES ($1,$2)', [otherCourse, outsider]);
+  const shared = await request(outsider, 'POST', '/courses/' + otherCourse + '/exams', 201, examInput);
+  assert.deepEqual((await request(outsider, 'GET', '/exams/' + shared.id + '/topics', 200))[0].files, []);
+  await request(outsider, 'GET', target + '/download', 404);
+  await request(student, 'PATCH', target, 403, { title: 'Denied' });
+  await request(student, 'DELETE', target, 403);
+  assert.equal((await request(teacher, 'PATCH', target, 200, { title: 'Renamed' })).title, 'Renamed');
+  const download = await fetch(base + target + '/download', { headers: { authorization: 'Bearer ' + student } });
+  assert.match(download.headers.get('content-disposition'), /attachment/);
+  assert.equal(await download.text(), contents);
+  await request(teacher, 'DELETE', target, 204);
+  await request(student, 'GET', target + '/download', 404);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const picture = await upload(teacher, 'Bild.png', png);
+  assert.equal(picture.status, 201);
+  const pictureUrl = '/files/' + (await picture.json()).id + '/download';
+  const binary = await fetch(base + pictureUrl, { headers: { authorization: 'Bearer ' + student } });
+  assert.equal(binary.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await binary.arrayBuffer()), png);
+  await request(teacher, 'PATCH', path, 200, { topic_pool_id: null });
+  await request(student, 'GET', pictureUrl, 404);
+  await request(teacher, 'PATCH', path, 200, { topic_pool_id: poolId });
   assert.deepEqual(await request(student, 'GET', `${schedule}?from=2026-12-11T00:00:00Z`, 200), []);
   const rescheduled = await request(teacher, 'PATCH', path, 200, { starts_at: '2026-12-11T09:00:00Z' });
   assert.equal(rescheduled.starts_at, '2026-12-11T09:00:00.000Z');

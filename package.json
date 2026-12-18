@@ -7,13 +7,19 @@
     "node": ">=22.9.0"
   },
   "scripts": {
+    "migrate": "node --env-file-if-exists=.env src/migrate.js",
+    "set-password": "node --env-file-if-exists=.env src/set-password.js",
+    "link-identity": "node --env-file-if-exists=.env src/link.js",
     "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^5.1.0",
+    "file-type": "^21.3.4",
     "jose": "^6.0.0",
+    "multer": "^2.5.0",
+    "openid-client": "^6.9.1",
     "pg": "^8.16.0",
     "zod": "^4.0.0"
   },
