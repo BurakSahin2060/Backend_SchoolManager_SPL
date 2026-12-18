@@ -1,6 +1,8 @@
 import cors from 'cors';
 import express from 'express';
 import { z, ZodError } from 'zod';
+import { installLogin } from './oidc.js';
+import { installFiles, fileMetadata } from './files.js';
 
 const uuid = z.uuid();
 const timestamp = z.iso.datetime({ offset: true });
@@ -63,17 +65,22 @@ async function examAccess(db, examId, userId, lock = false) {
   return { exam, access };
 }
 
-export function createApp({ pool, verifyToken, frontendOrigin }) {
+export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = frontendOrigin,
+  providers = new Map(), uploadLimit = 10485760 }) {
   const app = express();
   app.disable('x-powered-by');
-  if (frontendOrigin) app.use(cors({ origin: frontendOrigin }));
+  if (frontendOrigin) app.use(cors({ origin: frontendOrigin, credentials: true }));
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
   const api = express.Router();
   app.use('/api/v1', api);
-  api.use(async (req, res, next) => {
+  api.use((_req, res, next) => {
     res.set('Cache-Control', 'no-store');
+    next();
+  });
+  const sessionUser = frontendOrigin && installLogin(api, { pool, providers, frontendOrigin, apiOrigin, uploadLimit });
+  api.use(async (req, res, next) => {
     const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
     let userId;
     try {
@@ -81,6 +88,7 @@ export function createApp({ pool, verifyToken, frontendOrigin }) {
     } catch {
       throw new ApiError(401, 'invalid_token');
     }
+    if (!userId && sessionUser) userId = await sessionUser(req);
     if (!userId) throw new ApiError(401, 'token_required');
 
     req.user = await one(pool, `
@@ -115,6 +123,7 @@ export function createApp({ pool, verifyToken, frontendOrigin }) {
   }
 
   api.get('/me', (req, res) => res.json(req.user));
+  installFiles(api, { pool, uploadLimit, courseAccess, requireRole, ApiError });
 
   api.get('/courses', async (req, res) => {
     res.json(await list(pool, `
@@ -211,8 +220,12 @@ export function createApp({ pool, verifyToken, frontendOrigin }) {
           SELECT jsonb_agg(jsonb_build_object('id', m.id, 'title', m.title, 'content', m.content)
                            ORDER BY m.title, m.id)
           FROM topic_materials m WHERE m.topic_id = t.id
-        ), '[]'::jsonb) AS materials
-      FROM topics t WHERE t.pool_id = $1 ORDER BY t.name, t.id`, [exam.topic_pool_id]);
+        ), '[]'::jsonb) AS materials,
+        COALESCE((
+          SELECT jsonb_agg(f ORDER BY f.title, f.id)
+          FROM (SELECT ${fileMetadata} FROM topic_files WHERE topic_id=t.id AND course_id=$2) f
+        ), '[]'::jsonb) AS files
+      FROM topics t WHERE t.pool_id = $1 ORDER BY t.name, t.id`, [exam.topic_pool_id, exam.course_id]);
     res.json(topics);
   });
 
