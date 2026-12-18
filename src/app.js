@@ -66,7 +66,7 @@ async function examAccess(db, examId, userId, lock = false) {
 }
 
 export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = frontendOrigin,
-  providers = new Map(), uploadLimit = 10485760 }) {
+  providers = new Map(), passwordLogin = false, sampleData = false, uploadLimit = 10485760 }) {
   const app = express();
   app.disable('x-powered-by');
   if (frontendOrigin) app.use(cors({ origin: frontendOrigin, credentials: true }));
@@ -79,7 +79,9 @@ export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = front
     res.set('Cache-Control', 'no-store');
     next();
   });
-  const sessionUser = frontendOrigin && installLogin(api, { pool, providers, frontendOrigin, apiOrigin, uploadLimit });
+  const sessionUser = frontendOrigin && installLogin(api, {
+    pool, providers, passwordLogin, sampleData, frontendOrigin, apiOrigin, uploadLimit,
+  });
   api.use(async (req, res, next) => {
     const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
     let userId;

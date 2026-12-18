@@ -27,6 +27,7 @@ erDiagram
         TEXT provider
         TEXT issuer
         TEXT provider_subject
+        TEXT password_hash
         TIMESTAMPTZ created_at
         TIMESTAMPTZ last_login_at
     }
@@ -206,6 +207,9 @@ erDiagram
 The migration in [001_auth_files.sql](migrations/001_auth_files.sql) adds identities, sessions and course files.
 The unique identity key is `(provider, issuer, provider_subject)`. Microsoft uses the tenant object ID
 of the user and Google uses the account subject. Removing an identity invalidates its sessions.
+The [password migration](migrations/002_password_login.sql) adds a nullable `password_hash`.
+Only password identities can have a hash. Each user has at most one password identity,
+whose subject is the normalized login name and whose issuer is `urn:school-manager:password`.
 Course files are separate from shared topic materials. Removing the last matching exam hides the
 files until a course exam uses the pool again. The migration runner also maintains an internal
 `school_manager_migrations` history with name, checksum and application time.

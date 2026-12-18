@@ -2,6 +2,47 @@
 
 A Node.js REST API for the exam workflows in the School Manager PostgreSQL ER diagram. Course enrollment and teaching assignments control access. A user with both profiles can act in either capacity when the corresponding course assignment exists.
 
+## School passwords
+
+The normal API supports password sign-in on its own or alongside configured external providers.
+It uses the same active users, course assignments and session cookies as Microsoft and Google.
+No sample accounts are created by the migration. Administrators provision credentials for an
+existing user from the backend checkout.
+
+1. Configure `DATABASE_URL` for the database containing the school schema. Set
+   `FRONTEND_ORIGIN=http://localhost:5173` for local Vite and `PASSWORD_LOGIN=true`.
+   Use HTTPS in deployment. Leave the external provider credentials and optional bearer
+   settings unset for password-only use.
+2. Run `npm run migrate` to apply pending migrations, including
+   [002_password_login.sql](migrations/002_password_login.sql).
+3. From an interactive terminal run `npm run set-password -- user@example.edu` with the
+   active user's school email. Confirm the printed target database, then enter the password
+   twice at the hidden prompts. Use at least 15 characters. Keep passwords out of command
+   arguments and environment files.
+4. Run `npm start` in the backend and `npm run dev` in the frontend.
+   Sign in with the user's email and password. Assigned courses determine the available roles.
+
+To use a custom username, run `npm run set-password -- user@example.edu username`.
+The username replaces the email as the password login. It is case-insensitive.
+Running the command again with only the email preserves the existing login name.
+Resetting a password invalidates the previous password sessions for that identity.
+OAuth identities and their sessions are unaffected.
+
+Password login defaults to enabled when `FRONTEND_ORIGIN` is set. To disable it,
+set `PASSWORD_LOGIN=false` and configure another login method. Each API process
+limits failed attempts per minute by login and client address and allows two concurrent
+scrypt operations. Configure shared ingress rate limits for multi-instance deployments.
+The database stores only a versioned salted hash. Password credentials require a
+trusted database connection and the browser origin must match the configured origin.
+
+## Temporary password login
+
+Install dependencies in both sibling repositories. Run `npm run test-login` in
+`SchoolManager_Frontend` and open http://127.0.0.1:5175. Sign in as `teacher` or
+`student` with the eight-digit password printed by the launcher. Each launch creates
+a fresh in-memory PGlite database and a new password. No school credentials, OAuth
+registration or migration of a school database is involved. The regular API never loads the temporary credentials or sample database.
+
 ## Run locally
 
 Requires Node.js 22.9+ and PostgreSQL 13+. The API uses the existing school schema. Start it on a machine that can reach the PostgreSQL host through the Labor Network VPN.
@@ -47,7 +88,8 @@ All paths in the table start with `/api/v1`. Request and response fields use sna
 
 | Method | Path | Access and response |
 | --- | --- | --- |
-| GET | `/auth/providers` | Enabled provider names and maximum upload size in bytes |
+| GET | `/auth/providers` | Enabled provider names, sample data flag and maximum upload size in bytes |
+| POST | `/auth/password` | JSON with `username` and `password`. Requires the frontend Origin and `X-School-Request: 1`. Returns 204 and a session cookie, 401 for invalid credentials or 429 on throttling. |
 | GET | `/auth/{microsoft,google}` | Start login with an enabled provider |
 | GET | `/auth/{microsoft,google}/callback` | Validate response, create a session and redirect |
 | POST | `/auth/logout` | Revoke current session and clear cookie |
@@ -104,4 +146,4 @@ The API buffers one upload in memory and stores it in PostgreSQL. `MAX_UPLOAD_BY
 
 ## Verify
 
-`npm test` exercises the migration, signed Microsoft and Google responses using simulated provider HTTP endpoints, active accounts, session expiry, logout, CSRF, bearer verification, course permissions, file upload and download, and exam workflows against isolated PGlite databases. No provider secrets or school database connection are needed.
+`npm test` exercises migrations, password assignment, login throttling, password rotation, signed Microsoft and Google responses using simulated provider HTTP endpoints, active accounts, session expiry, logout, CSRF, bearer verification, course permissions, file upload and download, and exam workflows against isolated PGlite databases. No provider secrets or school database connection are needed.

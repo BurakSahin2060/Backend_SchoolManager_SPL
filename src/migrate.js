@@ -4,9 +4,7 @@ import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 
 export async function migrate(client) {
-  const name = '001_auth_files.sql';
-  const sql = await readFile(new URL('../migrations/' + name, import.meta.url), 'utf8');
-  const checksum = createHash('sha256').update(sql.replaceAll('\r\n', '\n')).digest('hex');
+  const applied = [];
   await client.query('BEGIN');
   try {
     await client.query("SET LOCAL lock_timeout = '5s'");
@@ -18,16 +16,21 @@ export async function migrate(client) {
       JOIN topics t ON t.pool_id=e.topic_pool_id JOIN topic_materials m ON m.topic_id=t.id LIMIT 0`);
     await client.query(`CREATE TABLE IF NOT EXISTS school_manager_migrations (
       name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
-    const { rows } = await client.query('SELECT checksum FROM school_manager_migrations WHERE name=$1', [name]);
-    if (rows.length && rows[0].checksum !== checksum) throw new Error('Migration checksum mismatch');
-    if (!rows.length) {
-      // PGlite uses exec for multi-statement scripts.
+    for (const name of ['001_auth_files.sql', '002_password_login.sql']) {
+      const sql = await readFile(new URL('../migrations/' + name, import.meta.url), 'utf8');
+      const checksum = createHash('sha256').update(sql.replaceAll('\r\n', '\n')).digest('hex');
+      const { rows } = await client.query('SELECT checksum FROM school_manager_migrations WHERE name=$1', [name]);
+      if (rows.length) {
+        if (rows[0].checksum !== checksum) throw new Error('Migration checksum mismatch: ' + name);
+        continue;
+      }
       if (client.exec) await client.exec(sql);
       else await client.query(sql);
       await client.query('INSERT INTO school_manager_migrations(name, checksum) VALUES ($1,$2)', [name, checksum]);
+      applied.push(name);
     }
     await client.query('COMMIT');
-    return rows.length ? 'Already applied' : 'Applied ' + name;
+    return applied.length ? 'Applied ' + applied.join(', ') : 'Already applied';
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;

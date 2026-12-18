@@ -1,6 +1,7 @@
 import * as oidc from 'openid-client';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { passwordHandler, passwordIssuer } from './password.js';
 
 const digest = value => createHash('sha256').update(value).digest('base64url');
 const sessionLifetime = 8 * 60 * 60 * 1000;
@@ -48,7 +49,7 @@ function readCookie(req, name) {
   return req.get('cookie')?.split(/;\s*/).find(pair => pair.startsWith(name + '='))?.slice(name.length + 1);
 }
 
-export function installLogin(api, { pool, providers, frontendOrigin, apiOrigin, uploadLimit }) {
+export function installLogin(api, { pool, providers, passwordLogin, sampleData, frontendOrigin, apiOrigin, uploadLimit }) {
   for (const origin of [frontendOrigin, apiOrigin]) {
     const url = new URL(origin);
     if (url.origin !== origin || (url.protocol !== 'https:' &&
@@ -59,11 +60,19 @@ export function installLogin(api, { pool, providers, frontendOrigin, apiOrigin, 
   const secure = apiOrigin.startsWith('https:');
   const cookie = { httpOnly: true, secure, sameSite: 'lax', path: '/' };
   const prefix = secure ? '__Host-school-' : 'school-';
-  const sessionName = prefix + 'session';
+  const sessionName = prefix + (sampleData ? 'test-session' : 'session');
   const issuers = [...providers.values()].map(config => config.serverMetadata().issuer);
   const callback = name => apiOrigin + '/api/v1/auth/' + name + '/callback';
 
-  api.get('/auth/providers', (_req, res) => res.json({ providers: [...providers.keys()], uploadLimit }));
+  const enabled = [...providers.keys()];
+  if (sampleData && (process.env.NODE_ENV === 'production' || providers.size || apiOrigin !== frontendOrigin ||
+    new URL(frontendOrigin).hostname !== '127.0.0.1')) throw new Error('Sample data requires a local test server');
+  if (passwordLogin) {
+    enabled.push('password');
+    issuers.push(passwordIssuer);
+    api.post('/auth/password', passwordHandler(pool, frontendOrigin, startSession));
+  }
+  api.get('/auth/providers', (_req, res) => res.json({ providers: enabled, uploadLimit, sampleData }));
 
   api.get('/auth/:provider', async (req, res) => {
     const name = req.params.provider;
@@ -102,20 +111,26 @@ export function installLogin(api, { pool, providers, frontendOrigin, apiOrigin, 
     } catch {
       return fail('failed');
     }
+    if (!await startSession(res, name, issuer, subject)) return fail('denied');
+    res.redirect(frontendOrigin + '/');
+  });
+
+  async function startSession(res, name, issuer, subject, identityId = null) {
     const token = randomBytes(32).toString('base64url');
     const { rows } = await pool.query(`
       WITH linked AS (
         UPDATE user_identities i SET last_login_at = now() FROM users u
         WHERE i.provider = $1 AND i.issuer = $2 AND i.provider_subject = $3
+          AND ($6::uuid IS NULL OR i.id = $6)
           AND u.id = i.user_id AND u.status = 'active' RETURNING i.id, i.user_id
       )
       INSERT INTO user_sessions (user_id, identity_id, token_hash, expires_at)
       SELECT user_id, id, $4, now() + $5 * interval '1 millisecond' FROM linked RETURNING id`,
-    [name, issuer, subject, digest(token), sessionLifetime]);
-    if (!rows.length) return fail('denied');
+    [name, issuer, subject, digest(token), sessionLifetime, identityId]);
+    if (!rows.length) return false;
     res.cookie(sessionName, token, { ...cookie, maxAge: sessionLifetime });
-    res.redirect(frontendOrigin + '/');
-  });
+    return true;
+  }
 
   api.use((req, res, next) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && readCookie(req, sessionName) &&
