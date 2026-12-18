@@ -6,9 +6,7 @@ import { z } from 'zod';
 export const fileMetadata = 'id, topic_id, course_id, title, original_filename, mime_type, file_size, created_at';
 const title = z.string().trim().min(1).max(200);
 const binary = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'zip', 'png', 'jpg']);
-const belongsToCourse = `EXISTS (
-  SELECT 1 FROM topics t JOIN exams e ON t.pool_id=e.topic_pool_id
-  WHERE t.id=$1 AND e.course_id=$2)`;
+const belongsToCourse = 'EXISTS (SELECT 1 FROM visible_course_topics WHERE topic_id=$1 AND course_id=$2)';
 
 async function detectType(filename, bytes) {
   const ext = extname(filename).slice(1).toLowerCase().replace(/^jpeg$/, 'jpg');
@@ -70,8 +68,7 @@ export function installFiles(api, { pool, uploadLimit, courseAccess, requireRole
   // Resolve the course from the stored record, never from client-supplied metadata.
   async function checkFile(req, _res, next) {
     const { rows } = await pool.query(`SELECT f.course_id FROM topic_files f
-      JOIN topics t ON t.id=f.topic_id WHERE f.id=$1 AND EXISTS (
-        SELECT 1 FROM exams e WHERE e.course_id=f.course_id AND e.topic_pool_id=t.pool_id)`,
+      JOIN visible_course_topics v ON v.topic_id=f.topic_id AND v.course_id=f.course_id WHERE f.id=$1`,
     [z.uuid().parse(req.params.fileId)]);
     if (!rows.length) throw new ApiError(404, 'file_not_found');
     const access = await courseAccess(pool, rows[0].course_id, req.user.id);

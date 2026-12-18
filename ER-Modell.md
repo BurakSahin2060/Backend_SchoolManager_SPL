@@ -86,6 +86,19 @@ erDiagram
         JSONB content
     }
 
+    COURSE_WORKSPACES {
+        uuid course_id PK,FK
+        uuid pool_id FK,UK
+        integer revision
+        jsonb state
+        timestamptz updated_at
+    }
+    STUDENT_PLANS {
+        uuid course_id PK,FK
+        uuid student_id PK,FK
+        jsonb events
+    }
+
     COURSES {
         UUID id PK
         TEXT name
@@ -172,6 +185,9 @@ erDiagram
     USERS ||--o{ USER_SESSIONS : opens
     USER_IDENTITIES ||--o{ USER_SESSIONS : authenticates
     TOPICS ||--o{ TOPIC_FILES : contains
+    COURSES ||--o| COURSE_WORKSPACES : configures
+    TOPIC_POOLS o|--o| COURSE_WORKSPACES : supplies
+    COURSE_STUDENTS ||--o| STUDENT_PLANS : owns
     COURSES ||--o{ TOPIC_FILES : restricts
     USERS ||--o{ TOPIC_FILES : uploads
     USERS ||--o| STUDENT_PROFILES : has
@@ -216,6 +232,7 @@ files until a course exam uses the pool again. The migration runner also maintai
 
 - `PK` marks a primary key, `FK` a foreign key, and `UK` a unique column. A pair of `PK` fields in a join table forms a composite primary key.
 - `||` means exactly one, `o|` means zero or one, and `o{` means zero or many. For example, each course can have many student enrollments, while each enrollment belongs to exactly one course.
+- Migration `003_course_workspace.sql` adds optional course data and a private plan per enrollment. The `visible_course_topics` view combines exam pools with the course-owned pool and excludes topics hidden in the course. The JSON fields and their access rules are described in [README.md](README.md#course-workspace).
 - `course_students` and `course_teachers` resolve many-to-many relationships between courses and students or teachers. `exam_students` records exam registrations.
 - A grade references an `exam_students` row by the composite `(exam_id, student_id)` foreign key. The schema allows at most one grade for each registration.
 - A user may have no profile, a student profile, a teacher profile, or both; the schema does not enforce role exclusivity.

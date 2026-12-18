@@ -58,11 +58,19 @@ npm start
 
 Set `DATABASE_URL` to the actual database name and credentials. The example uses TLS certificate and hostname verification. If the school uses a private certificate authority, configure its CA using `sslrootcert` in the connection URL. Set `FRONTEND_ORIGIN` even for same-origin browser login. `GET /health` checks whether the HTTP process is running.
 
+### Course workspace
+
+Run `npm run migrate` before using the full frontend. Migration 003 creates two tables and a view without importing sample data. The API checks requested roles against course membership. It reads existing enrollments, exams, exam grades, lessons, topic materials and files. Lesson times use Europe/Vienna. Each student can submit one feedback entry per lesson and revise it. Teacher views omit the author.
+
+`course_workspaces.state` holds topic settings, groups, attendance, tasks, bookings, Markdown, assessments and numeric grades. These 1–5 grades are separate from exam registrations and original grade strings. Each edit sends a PATCH containing `revision` and `changes`. Course updates run in a transaction and reject stale revisions with HTTP 409. Reload before reapplying a conflicting change. A course can create topics before scheduling an exam. Course-specific edits leave other courses’ shared topics intact. Removed topics are hidden and their associated workspace records archived.
+
+Each student's private calendar is in `student_plans`, linked to their enrollment. Student responses contain their own marks, shared tasks and masked bookings. Teachers can add new students with a unique email address. This creates a student profile and enrollment. It does not assign a password or modify existing accounts.
+
 ### Database and migration
 
 Use the database containing the ER model. On the school server this is `postgres.public` (database `postgres`, schema `public`). The separate `app` database was empty during setup. The supplied URL template uses certificate verification. The school server declined PostgreSQL TLS during the migration. Arrange TLS with the administrator for normal use. The one-time migration used the school VPN and an explicitly approved connection override. Do not commit credentials.
 
-Run `npm run migrate` before starting the API. This command requires the existing school schema and CREATE and REFERENCES privileges. It validates the base tables, then creates the identity, session, file and migration history tables in one transaction. Repeating the command checks the recorded checksum. For an application rollback, revert the application version and retain the additive tables. Keep BYTEA data in the database backup.
+Run `npm run migrate` before starting the API. This command requires the existing school schema and CREATE and REFERENCES privileges. It validates the base tables, then creates the identity, session, password, file, course workspace and migration history tables in one transaction. Repeating the command checks the recorded checksum. For an application rollback, revert the application version and retain the additive tables. Keep BYTEA data in the database backup.
 
 ### Browser login
 
@@ -100,6 +108,7 @@ All paths in the table start with `/api/v1`. Request and response fields use sna
 | GET | `/courses` | Courses the user belongs to |
 | GET | `/courses/:courseId` | Course details and membership flags |
 | GET | `/courses/:courseId/students` | Assigned teacher's class roster |
+| GET, PATCH | `/courses/:courseId/workspace?role=teacher` or `?role=student` | Read the role-specific course or save a revision |
 | GET | `/courses/:courseId/topic-pools` | Shared topic pool catalog for an assigned teacher |
 | GET | `/courses/:courseId/exams` | Course member's exam calendar, optionally filtered by `from` (inclusive) and `to` (exclusive) |
 | POST | `/courses/:courseId/exams` | Assigned teacher creates an exam. Returns 201 and a Location header |
@@ -140,7 +149,7 @@ Cookie-authenticated writes require the configured Origin and the header `X-Scho
 
 ## Materials
 
-Shared `topic_materials` remain available across courses. Exam topics also return a `files` array of course-specific metadata. Only course members with a current exam reference to the topic pool can access uploaded files. Files remain stored when the last exam is removed and become visible again when the course reuses that pool.
+Shared `topic_materials` remain available across courses. Exam topics also return a `files` array of course-specific metadata. Course members can access files through an exam pool or the course’s own topic pool. Hiding a topic removes file access in that course. Files remain stored when the last exam is removed and become visible again when the course reuses that pool.
 
 The API buffers one upload in memory and stores it in PostgreSQL. `MAX_UPLOAD_BYTES` defaults to 10485760 (10 MiB) and is capped at 100 MiB. Allowed extensions are PDF, DOCX, XLSX, PPTX, ZIP, PNG, JPG/JPEG, TXT, CSV and SQL. Binary signatures are checked and text must be UTF-8. These checks do not scan for malware. For deployment, configure matching proxy limits, request rate limits and antivirus scanning appropriate to the school. Downloads use the original sanitized filename even if a teacher later changes the title.
 

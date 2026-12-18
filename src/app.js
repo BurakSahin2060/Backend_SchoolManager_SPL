@@ -1,6 +1,7 @@
 import cors from 'cors';
 import express from 'express';
 import { z, ZodError } from 'zod';
+import { installWorkspace } from './workspace.js';
 import { installLogin } from './oidc.js';
 import { installFiles, fileMetadata } from './files.js';
 
@@ -70,6 +71,7 @@ export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = front
   const app = express();
   app.disable('x-powered-by');
   if (frontendOrigin) app.use(cors({ origin: frontendOrigin, credentials: true }));
+  app.use('/api/v1/courses/:courseId/workspace', express.json({ limit: '6mb' }));
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
@@ -125,6 +127,7 @@ export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = front
   }
 
   api.get('/me', (req, res) => res.json(req.user));
+  installWorkspace(api, { pool, courseAccess, requireRole, ApiError });
   installFiles(api, { pool, uploadLimit, courseAccess, requireRole, ApiError });
 
   api.get('/courses', async (req, res) => {
@@ -145,7 +148,9 @@ export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = front
   api.get('/courses/:courseId/topic-pools', async (req, res) => {
     const courseId = uuid.parse(req.params.courseId);
     requireRole(await courseAccess(pool, courseId, req.user.id), 'teacher');
-    res.json(await list(pool, 'SELECT id, name, description FROM topic_pools ORDER BY name, id'));
+    res.json(await list(pool, `SELECT p.id, p.name, p.description FROM topic_pools p
+      LEFT JOIN course_workspaces w ON p.id=w.pool_id
+      WHERE w.course_id IS NULL OR w.course_id=$1 ORDER BY p.name,p.id`, [courseId]));
   });
 
   api.get('/courses/:courseId/students', async (req, res) => {
@@ -170,10 +175,17 @@ export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = front
       ORDER BY starts_at, id`, [courseId, from ?? null, to ?? null]));
   });
 
+  async function checkPool(db, poolId, courseId) {
+    if (poolId && await one(db, 'SELECT 1 FROM course_workspaces WHERE pool_id=$1 AND course_id<>$2', [poolId,courseId])) {
+      throw new ApiError(403, 'role_required');
+    }
+  }
+
   api.post('/courses/:courseId/exams', async (req, res) => {
     const courseId = uuid.parse(req.params.courseId);
     const body = examInput.parse(req.body);
     requireRole(await courseAccess(pool, courseId, req.user.id), 'teacher');
+    await checkPool(pool, body.topic_pool_id, courseId);
     const exam = await one(pool, `
       INSERT INTO exams (id, course_id, topic_pool_id, title, description, starts_at, metadata)
       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6)
@@ -192,6 +204,7 @@ export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = front
     const body = examPatch.parse(req.body);
     const exam = await changeExam(req, async (db, exam, access) => {
       requireRole(access, 'teacher');
+      await checkPool(db, body.topic_pool_id, exam.course_id);
       // Field names come from the strict examPatch schema.
       const fields = Object.entries(body);
       const assignments = fields.map(([field], index) => `${field} = $${index + 2}`);
@@ -217,7 +230,8 @@ export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = front
   api.get('/exams/:examId/topics', async (req, res) => {
     const { exam } = await examAccess(pool, uuid.parse(req.params.examId), req.user.id);
     const topics = await list(pool, `
-      SELECT t.id, t.pool_id, t.name, t.description, t.metadata,
+      SELECT t.id, t.pool_id, coalesce(local_topic->>'name', t.name) AS name,
+        coalesce(local_topic->>'description', t.description) AS description, t.metadata,
         COALESCE((
           SELECT jsonb_agg(jsonb_build_object('id', m.id, 'title', m.title, 'content', m.content)
                            ORDER BY m.title, m.id)
@@ -227,7 +241,10 @@ export function createApp({ pool, verifyToken, frontendOrigin, apiOrigin = front
           SELECT jsonb_agg(f ORDER BY f.title, f.id)
           FROM (SELECT ${fileMetadata} FROM topic_files WHERE topic_id=t.id AND course_id=$2) f
         ), '[]'::jsonb) AS files
-      FROM topics t WHERE t.pool_id = $1 ORDER BY t.name, t.id`, [exam.topic_pool_id, exam.course_id]);
+      FROM topics t JOIN visible_course_topics v ON v.topic_id=t.id AND v.course_id=$2
+      LEFT JOIN course_workspaces w ON w.course_id=$2
+      LEFT JOIN LATERAL jsonb_array_elements(w.state->'topics') local_topic ON local_topic->>'id'=t.id::text
+      WHERE t.pool_id = $1 ORDER BY t.name, t.id`, [exam.topic_pool_id, exam.course_id]);
     res.json(topics);
   });
 

@@ -16,7 +16,7 @@ export async function migrate(client) {
       JOIN topics t ON t.pool_id=e.topic_pool_id JOIN topic_materials m ON m.topic_id=t.id LIMIT 0`);
     await client.query(`CREATE TABLE IF NOT EXISTS school_manager_migrations (
       name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
-    for (const name of ['001_auth_files.sql', '002_password_login.sql']) {
+    for (const name of ['001_auth_files.sql', '002_password_login.sql', '003_course_workspace.sql']) {
       const sql = await readFile(new URL('../migrations/' + name, import.meta.url), 'utf8');
       const checksum = createHash('sha256').update(sql.replaceAll('\r\n', '\n')).digest('hex');
       const { rows } = await client.query('SELECT checksum FROM school_manager_migrations WHERE name=$1', [name]);

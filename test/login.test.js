@@ -26,7 +26,8 @@ test('OIDC redirects, validated signed tokens, account linking, session and CSRF
     CREATE TABLE student_profiles(user_id uuid);
     CREATE TABLE teacher_profiles(user_id uuid);
     CREATE TABLE courses(id uuid PRIMARY KEY);
-    CREATE TABLE course_students(course_id uuid,student_id uuid);
+    CREATE TABLE course_students(course_id uuid,student_id uuid, PRIMARY KEY(course_id,student_id));
+    CREATE TABLE topic_pools(id uuid PRIMARY KEY);
     CREATE TABLE course_teachers(course_id uuid,teacher_id uuid);
     CREATE TABLE topics(id uuid PRIMARY KEY,pool_id uuid);
     CREATE TABLE topic_materials(topic_id uuid, content jsonb);

@@ -1,4 +1,4 @@
-CREATE TABLE users (id uuid PRIMARY KEY, email text UNIQUE, first_name text, last_name text, status text);
+CREATE TABLE users (id uuid PRIMARY KEY, email text NOT NULL UNIQUE, first_name text, last_name text, status text);
 CREATE TABLE student_profiles (user_id uuid PRIMARY KEY REFERENCES users, student_number text UNIQUE);
 CREATE TABLE teacher_profiles (user_id uuid PRIMARY KEY REFERENCES users);
 CREATE TABLE courses (id uuid PRIMARY KEY, name text, academic_year text);
@@ -24,4 +24,13 @@ CREATE TABLE grades (
   feedback text, graded_at timestamptz,
   UNIQUE (exam_id, student_id),
   FOREIGN KEY (exam_id, student_id) REFERENCES exam_students ON DELETE CASCADE
+);
+
+CREATE TABLE lessons (
+  id uuid PRIMARY KEY, course_id uuid REFERENCES courses, teacher_id uuid REFERENCES teacher_profiles,
+  starts_at timestamptz, ends_at timestamptz, location text, status text
+);
+CREATE TABLE lesson_feedback (
+  id uuid PRIMARY KEY, lesson_id uuid REFERENCES lessons, student_id uuid REFERENCES student_profiles,
+  rating smallint, comment text, created_at timestamptz DEFAULT now(), UNIQUE (lesson_id,student_id)
 );
